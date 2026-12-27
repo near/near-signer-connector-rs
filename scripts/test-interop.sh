@@ -46,6 +46,27 @@ response="$("$rust_qr" sign-tx --tx "$transfer_tx" --frames-out 400 --loss 0.3 -
     | "$sim" optical --auto-approve)"
 "$rust_qr" verify --response "$response" "${session[@]}" --tx "$transfer_tx" --public-key "$public_key"
 
+echo "== a public key, a message and a delegate action: the same codes from both senders, then signed"
+# borsh of a NEP-413 payload, and of a delegate action (NEP-366) that names the test phrase's key.
+message="EwAAAFNpZ24gaW4gdG8gdGhlIHRlc3QJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQsAAABhcHAudGVzdG5ldAA="
+delegate="DQAAAGFsaWNlLnRlc3RuZXQLAAAAYm9iLnRlc3RuZXQBAAAAAwAAAKHtzM4bwtMAAAAAAAAHAAAAAAAAAOgDAAAAAAAAAMVx4z4uNsLHKNYX6neojiMgyGl+rItGOt/AEouWgly/"
+check() { # command [payload option, payload]
+    local request=("$1" ${2:+"$2" "$3"})
+    "$rust_qr" "${request[@]}" --no-compress --frames-out 10 "${session[@]}" --fragment-size 50 > "$work/rust.txt"
+    node "$js/near-signer-qr.mjs" "${request[@]}" --no-compress --frames-out 10 "${session[@]}" --fragment-size 50 \
+        > "$work/js.txt"
+    diff "$work/rust.txt" "$work/js.txt"
+    response="$("$sim" optical --auto-approve < "$work/rust.txt")"
+    "$rust_qr" verify --response "$response" "${session[@]}" ${2:+"$2" "$3" --public-key "$public_key"} \
+        > "$work/verified.json"
+}
+check pubkey
+grep "\"publicKey\": \"$public_key\"" "$work/verified.json"
+check sign-message --payload "$message"
+grep '"verified": true' "$work/verified.json"
+check sign-delegate --delegate "$delegate"
+grep '"verified": true' "$work/verified.json"
+
 echo "== a 300 KB contract deployment, compressed, 20% lost"
 node "$js/scripts/make-deploy-tx.mjs" > "$work/deploy-tx.b64"
 response="$("$rust_qr" sign-tx --tx-file "$work/deploy-tx.b64" --frames-out 3000 --loss 0.2 --shuffle \
@@ -63,5 +84,14 @@ process.stdout.write(Buffer.from(tx).toString("base64"));
 ' "$pq_key")"
 response="$("$rust_qr" sign-tx --tx "$pq_tx" --frames-out 400 --loss 0.3 --shuffle "${session[@]}" --seed 7 \
     | "$sim" optical --auto-approve)"
+"$rust_qr" verify --response "$response" "${session[@]}" --tx "$pq_tx" --public-key "$pq_key" > "$work/verified.json"
+grep '"verified": true' "$work/verified.json"
+
+echo "== the same answer as the phone's loop of codes, read from its fourth code on"
+"$rust_qr" sign-tx --tx "$pq_tx" --frames-out 60 "${session[@]}" \
+    | "$sim" optical --auto-approve --answer-frames > "$work/answer.txt"
+tail -n +4 "$work/answer.txt" > "$work/loop.txt"
+grep -q '^NSR1:' "$work/loop.txt"
+response="$("$rust_qr" receive < "$work/loop.txt" | sed -n 's/^ *"response": "\(.*\)".*$/\1/p')"
 "$rust_qr" verify --response "$response" "${session[@]}" --tx "$pq_tx" --public-key "$pq_key" > "$work/verified.json"
 grep '"verified": true' "$work/verified.json"
